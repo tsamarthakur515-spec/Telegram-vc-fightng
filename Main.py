@@ -1,63 +1,86 @@
-import asyncio
-from pyrogram import Client, filters
-from pytgcalls import PyTgCalls
-from pytgcalls.types import AudioPiped
-from pytgcalls.types.input_stream import InputStream
+import logging
+import time
+from telegram import Update
+from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes
+from config import BOT_TOKEN, ASSISTANT_ID
 
-# --- CONFIGURATION ---
-API_ID = 1234567  # Replace with your API ID
-API_HASH = "your_api_hash"
-BOT_TOKEN = "your_bot_token"
-SESSION_NAME = "vc_fighting_session"
+# Initialize logging
+logging.basicConfig(
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    level=logging.INFO
+)
 
-# Initialize the Client (Userbot is required for VC)
-app = Client(SESSION_NAME, api_id=API_ID, api_hash=API_HASH)
-call_py = PyTgCalls(app)
+class VCFightingBot:
+    def __init__(self):
+        self.user_data = {}  # Stores health: {user_id: health}
+        self.attack_cooldown = 5  # seconds
+        self.last_attack_time = {}  # {user_id: timestamp}
+        self.vc_session = None
+        self.sound_level = 1.25
 
-# Battle Stats
-health_pool = {}
+    async def start(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        user_id = update.effective_user.id
+        if user_id not in self.user_data:
+            self.user_data[user_id] = 100
+            self.last_attack_time[user_id] = 0
+            await update.message.reply_text("⚔️ **Welcome to the VC Battle!**\nYou have 100 HP. Use /attack to fight.")
+        else:
+            await update.message.reply_text(f"Welcome back! Your health is {self.user_data[user_id]}.")
 
-@app.on_message(filters.command("start"))
-async def start_handler(client, message):
-    user_id = message.from_user.id
-    health_pool[user_id] = 100
-    await message.reply_text(f"⚔️ **Battle Ready!**\nHealth: 100\nUse /join to bring the noise.")
+    async def join_vc(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        user_id = update.effective_user.id
+        if user_id == ASSISTANT_ID:
+            self.vc_session = user_id
+            await update.message.reply_text("🔊 **Assistant joining VC...** Session initialized!")
+        else:
+            await update.message.reply_text("❌ Only the Assistant ID can trigger VC joining.")
 
-@app.on_message(filters.command("join") & filters.group)
-async def join_vc(client, message):
-    chat_id = message.chat.id
-    try:
-        # AudioPiped can point to a local file or a live stream
-        # This is where you'd play your "fighting" audio/bass boost
-        await call_py.join_group_call(
-            chat_id,
-            InputStream(
-                AudioPiped("fighting_music.mp3"), # Put your audio file here
-            ),
-        )
-        await message.reply_text("🔊 **VC Joined.** Bass levels set to maximum. Let's fight!")
-    except Exception as e:
-        await message.reply_text(f"Error: {e}")
+    async def attack(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        user_id = update.effective_user.id
+        current_time = time.time()
 
-@app.on_message(filters.command("attack") & filters.group)
-async def attack(client, message):
-    if not message.reply_to_message:
-        return await message.reply_text("Reply to the person you want to attack!")
+        if user_id not in self.user_data:
+            return await update.message.reply_text("Use /start first!")
+
+        # Cooldown check
+        if current_time - self.last_attack_time.get(user_id, 0) < self.attack_cooldown:
+            return await update.message.reply_text("🕒 **Cooldown!** Wait a few seconds.")
+
+        # Attack Logic
+        self.user_data[user_id] -= 10
+        self.last_attack_time[user_id] = current_time
+        
+        if self.user_data[user_id] <= 0:
+            self.user_data[user_id] = 0
+            await update.message.reply_text("💀 **You've been defeated!** Health is 0.")
+        else:
+            await update.message.reply_text(f"👊 **Attack successful!** Your health is now {self.user_data[user_id]}.")
+
+    async def defend(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        user_id = update.effective_user.id
+        if user_id in self.user_data:
+            self.user_data[user_id] += 5
+            await update.message.reply_text(f"🛡️ **Defended!** +5 HP. Current Health: {self.user_data[user_id]}")
+        else:
+            await update.message.reply_text("Use /start first!")
+
+    async def status(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        user_id = update.effective_user.id
+        hp = self.user_data.get(user_id, "Not Started")
+        await update.message.reply_text(f"📊 **Current Health:** {hp}")
+
+# Main Execution
+if __name__ == '__main__':
+    bot_logic = VCFightingBot()
+    application = ApplicationBuilder().token(BOT_TOKEN).build()
+
+    # Commands
+    application.add_handler(CommandHandler("start", bot_logic.start))
+    application.add_handler(CommandHandler("join", bot_logic.join_vc))
+    application.add_handler(CommandHandler("attack", bot_logic.attack))
+    application.add_handler(CommandHandler("defend", bot_logic.defend))
+    application.add_handler(CommandHandler("status", bot_logic.status))
+
+    print("Bot is running...")
+    application.run_polling()
     
-    target = message.reply_to_message.from_user.id
-    health_pool[target] = health_pool.get(target, 100) - 15
-    
-    await message.reply_text(
-        f"👊 **Boom!** {message.reply_to_message.from_user.first_name} takes 15 DMG.\n"
-        f"Remaining Health: {health_pool[target]}"
-    )
-
-@app.on_message(filters.command("leave"))
-async def leave_vc(client, message):
-    await call_py.leave_group_call(message.chat.id)
-    await message.reply_text("🏳️ **Retreating...** VC session ended.")
-
-# Run the client
-if __name__ == "__main__":
-    app.start()
-    call_py.run()
